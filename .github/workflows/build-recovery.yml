@@ -33,7 +33,7 @@ jobs:
           df -h
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
                       /usr/local/share/boost /usr/local/share/chromium /usr/share/swift \
-                      /usr/share/powershell /usr/local/julia* || true
+                      /usr/local/share/powershell /usr/local/julia* || true
           docker system prune -af --volumes || true
           sudo apt-get clean
           mkdir -p "${WORK}"
@@ -137,6 +137,7 @@ jobs:
           # Log available sandbox flags for diagnostics if nsjail acts up
           grep -rnE "SOONG_DISABLE_SANDBOX|NO_SANDBOX|USE_NSJAIL" build/soong/ui/build/ 2>/dev/null | head -n 20 || true
 
+          # Keep nounset OFF across envsetup.sh, get_build_var, and m
           set +u
           source build/envsetup.sh
           if lunch twrp_a52sxq-bp2a-eng > /tmp/lunch.log 2>&1; then
@@ -146,10 +147,32 @@ jobs:
             cat /tmp/lunch.log
             lunch twrp_a52sxq-eng 2>&1 | tee -a /tmp/lunch.log
           fi
-          set -u
+
+          # Lock UFFD GC off and fail fast via dumpvars before the long build
+          export OVERRIDE_ENABLE_UFFD_GC=false
+          {
+            echo "=== Check UFFD_GC in build vars ==="
+            grep -rn "PRODUCT_ENABLE_UFFD_GC\|OVERRIDE_ENABLE_UFFD_GC" device/samsung/a52sxq/ build/soong/dexpreopt/ | head -n 20 || true
+            echo "=== Resolved dumpvars ==="
+            PROD_UFFD="$(get_build_var PRODUCT_ENABLE_UFFD_GC 2>/tmp/uffd-err.log | tr -d '\r' | tail -n 1)" || PROD_UFFD="<error>"
+            OVR_UFFD="$(get_build_var OVERRIDE_ENABLE_UFFD_GC 2>>/tmp/uffd-err.log | tr -d '\r' | tail -n 1)" || OVR_UFFD="<error>"
+            echo "PRODUCT_ENABLE_UFFD_GC=${PROD_UFFD}"
+            echo "OVERRIDE_ENABLE_UFFD_GC=${OVR_UFFD}"
+            if [ -s /tmp/uffd-err.log ]; then
+              cat /tmp/uffd-err.log
+            fi
+          } | tee /tmp/uffd-check.log
+
+          if ! grep -qx "OVERRIDE_ENABLE_UFFD_GC=false" /tmp/uffd-check.log; then
+            echo "::error::OVERRIDE_ENABLE_UFFD_GC did not resolve to false in dumpvars; aborting early."
+            exit 1
+          fi
+          if ! grep -qx "PRODUCT_ENABLE_UFFD_GC=false" /tmp/uffd-check.log; then
+            echo "::warning::PRODUCT_ENABLE_UFFD_GC is not explicitly false (relying on OVERRIDE_ENABLE_UFFD_GC=false)."
+          fi
 
           free -h; swapon --show; df -h
-          m -j"${{ inputs.build_jobs }}" recoveryimage 2>&1 | tee "${{ env.WORK }}/build.log"
+          m OVERRIDE_ENABLE_UFFD_GC=false -j"${{ inputs.build_jobs }}" recoveryimage 2>&1 | tee "${{ env.WORK }}/build.log"
 
       - name: Package recovery.img + Odin .tar/.tar.md5
         if: success()
@@ -180,8 +203,8 @@ jobs:
             echo "=== df -h ==="; df -h
             echo "=== OOM check ==="; sudo dmesg | grep -iE "oom|killed process|out of memory" | tail -n 50 || true
           } > /home/runner/diag/runner-stats.txt
-          for f in /tmp/lunch.log /home/runner/aosp/build.log /home/runner/aosp/out/error.log \
-                   /home/runner/aosp/out/soong.log /home/runner/aosp/out/soong/soong.log; do
+          for f in /tmp/lunch.log /tmp/uffd-check.log /tmp/uffd-err.log /home/runner/aosp/build.log \
+                   /home/runner/aosp/out/error.log /home/runner/aosp/out/soong.log /home/runner/aosp/out/soong/soong.log; do
             [ -f "$f" ] && cp "$f" /home/runner/diag/"$(echo "$f" | tr '/' '_' | sed 's/^_//')"
           done
           ls -lh /home/runner/diag/
