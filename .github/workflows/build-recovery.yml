@@ -5,7 +5,7 @@ on:
     inputs:
       device_tree_url:
         description: "Your forked/rebased a52sxq device tree URL"
-        default: "https://github.com/<YOU>/android_device_samsung_a52sxq.git"
+        default: "https://github.com/azsuperbored/android_device_samsung_a52sxq.git"
       device_tree_branch:
         description: "Device tree branch"
         default: "twrp-16.0"
