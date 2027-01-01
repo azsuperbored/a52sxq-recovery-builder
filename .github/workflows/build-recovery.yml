@@ -110,6 +110,7 @@ jobs:
         working-directory: ${{ env.WORK }}
         run: |
           rm -rf .repo
+          find . -xtype l -name .git -delete
           ROOT_FREE_GB=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
           echo "Free on / after rm -rf .repo: ${ROOT_FREE_GB}G"
           # Only add extra swap on / if we keep >=20G free for out/
