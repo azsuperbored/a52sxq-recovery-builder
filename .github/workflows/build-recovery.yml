@@ -5,7 +5,7 @@ on:
     inputs:
       device_tree_url:
         description: "Your forked/rebased a52sxq device tree URL"
-        default: "https://github.com/azsuperbored/android_device_samsung_a52sxq"
+        default: "https://github.com/<YOU>/android_device_samsung_a52sxq.git"
       device_tree_branch:
         description: "Device tree branch"
         default: "twrp-16.0"
@@ -28,34 +28,34 @@ jobs:
         with:
           path: builder
 
-      - name: Free runner disk (check / vs /mnt!)
+      - name: Free runner disk (check / vs /mnt)
         run: |
           df -h
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL \
                       /usr/local/share/boost /usr/local/share/chromium /usr/share/swift \
-                      /usr/local/share/powershell /usr/local/julia* || true
+                      /usr/share/powershell /usr/local/julia* || true
           docker system prune -af --volumes || true
           sudo apt-get clean
           mkdir -p "${WORK}"
           df -h
 
-      - name: Install deps + zram + safe split swapfile
+      - name: Install deps + zram + /mnt swapfile
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            bc bison build-essential ccache curl device-tree-compiler flex g++-multilib \
-            gcc-multilib git gnupg gperf imagemagick lib32readline-dev lib32z1-dev \
-            libelf-dev liblz4-tool libncurses5-dev libsdl1.2-dev libssl-dev libxml2 \
+            bc bison build-essential curl device-tree-compiler flex g++-multilib \
+            gcc-multilib git gnupg gperf lib32readline-dev lib32z1-dev \
+            libelf-dev liblz4-tool libncurses-dev libsdl1.2-dev libssl-dev libxml2 \
             libxml2-utils lzop pngcrush python3 rsync schedtool squashfs-tools xsltproc \
             zip zlib1g-dev zstd util-linux
-          # 4G zstd zram (highest priority)
+          # 4G zstd zram (if kernel supports zram)
           sudo modprobe zram || true
           if [ -e /sys/block/zram0 ]; then
             echo zstd | sudo tee /sys/block/zram0/comp_algorithm || true
             echo 4G   | sudo tee /sys/block/zram0/disksize || true
             sudo mkswap /dev/zram0 && sudo swapon -p 100 /dev/zram0 || true
           fi
-          # Use /mnt for primary swap (avoid wasting precious / OS space)
+          # Primary swap on /mnt so we preserve / OS disk for AOSP + out/
           MNT_FREE_GB=$(df -BG --output=avail /mnt | tail -1 | tr -dc '0-9')
           SWAP_GB=$(( MNT_FREE_GB > 2 ? MNT_FREE_GB - 1 : 0 ))
           if [ "$SWAP_GB" -gt 0 ]; then
@@ -63,7 +63,6 @@ jobs:
             sudo fallocate -l "${SWAP_GB}G" /mnt/swapfile_mnt || sudo dd if=/dev/zero of=/mnt/swapfile_mnt bs=1M count=$((SWAP_GB*1024)) status=none
             sudo chmod 600 /mnt/swapfile_mnt && sudo mkswap /mnt/swapfile_mnt && sudo swapon -p 20 /mnt/swapfile_mnt
           fi
-          # Add 12G swap on / only if remaining / space stays healthy after source sync
           free -h; swapon --show; df -h
 
       - name: Install repo tool & shallow-sync twrp-16.0
@@ -78,30 +77,52 @@ jobs:
 
           repo init --depth=1 -u https://github.com/TWRP-Test/platform_manifest_twrp_aosp.git -b twrp-16.0
           repo sync -c -j4 --no-clone-bundle --no-tags --force-sync --optimized-fetch
-
-          # Reclaim .repo/ object cache immediately so out/ + link step have headroom
-          rm -rf .repo
           df -h
 
-      - name: Clone a52sxq tree, qcom twrp-common & apply patches
+      - name: Clone a52sxq tree, qcom twrp-common & apply patches (BEFORE removing .repo!)
         working-directory: ${{ env.WORK }}
         run: |
           git clone --depth=1 -b "${{ inputs.device_tree_branch }}" "${{ inputs.device_tree_url }}" device/samsung/a52sxq
-          # Verify branch compatibility before pinning in twrp.dependencies
           git clone --depth=1 -b android-12.1 https://github.com/TeamWin/android_device_qcom_twrp-common.git device/qcom/twrp-common
 
           if compgen -G "${{ github.workspace }}/builder/patches/system_vold/*.patch" > /dev/null; then
             for p in "${{ github.workspace }}"/builder/patches/system_vold/*.patch; do
-              git -C system/vold apply --check "$p" && git -C system/vold apply "$p"
+              echo "Applying $p"
+              git -C system/vold apply --check "$p"
+              git -C system/vold apply "$p"
             done
           fi
           if compgen -G "${{ github.workspace }}/builder/patches/bootable_recovery/*.patch" > /dev/null; then
             for p in "${{ github.workspace }}"/builder/patches/bootable_recovery/*.patch; do
-              git -C bootable/recovery apply --check "$p" && git -C bootable/recovery apply "$p"
+              echo "Applying $p"
+              git -C bootable/recovery apply --check "$p"
+              git -C bootable/recovery apply "$p"
             done
           fi
+
+          # Hard verification gates before reclaiming .repo/
           test -f device/samsung/a52sxq/recovery/root/system/etc/task_profiles.json
-          df -h
+          grep -q "SYNTHETIC_PASSWORD_VERSION_V4" system/vold/Decrypt.cpp
+          grep -q "PersonalizedHashSP800Sha512" system/vold/HashPassword.cpp
+          echo "OK: SPv4 patch & task_profiles.json verified"
+
+      - name: Reclaim .repo/ & add conditional swap on /
+        working-directory: ${{ env.WORK }}
+        run: |
+          rm -rf .repo
+          ROOT_FREE_GB=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
+          echo "Free on / after rm -rf .repo: ${ROOT_FREE_GB}G"
+          # Only add extra swap on / if we keep >=20G free for out/
+          if [ "$ROOT_FREE_GB" -ge 32 ]; then
+            sudo fallocate -l 12G /swapfile_root || sudo dd if=/dev/zero of=/swapfile_root bs=1M count=12288 status=none
+            sudo chmod 600 /swapfile_root && sudo mkswap /swapfile_root && sudo swapon -p 10 /swapfile_root
+          elif [ "$ROOT_FREE_GB" -ge 28 ]; then
+            sudo fallocate -l 8G /swapfile_root || sudo dd if=/dev/zero of=/swapfile_root bs=1M count=8192 status=none
+            sudo chmod 600 /swapfile_root && sudo mkswap /swapfile_root && sudo swapon -p 10 /swapfile_root
+          else
+            echo "Skipping / swapfile to preserve out/ disk space"
+          fi
+          free -h; swapon --show; df -h
 
       - name: Build recoveryimage
         working-directory: ${{ env.WORK }}
@@ -111,20 +132,23 @@ jobs:
           export LC_ALL=C
           export BUILD_BROKEN_DISABLE_BAZEL=true
           export SOONG_DISABLE_SANDBOXING=1
-          export NINJA_ARGS="-j${{ inputs.build_jobs }}"
+
+          # Log available sandbox flags for diagnostics if nsjail acts up
+          grep -rnE "SOONG_DISABLE_SANDBOX|NO_SANDBOX|USE_NSJAIL" build/soong/ui/build/ 2>/dev/null | head -n 20 || true
 
           set +u
           source build/envsetup.sh
-          # Auto-pick matching release-config lunch combo if -bp2a-eng exists, else -eng
-          if lunch twrp_a52sxq-bp2a-eng 2>/dev/null; then
+          if lunch twrp_a52sxq-bp2a-eng > /tmp/lunch.log 2>&1; then
             echo "Selected twrp_a52sxq-bp2a-eng"
           else
-            lunch twrp_a52sxq-eng
+            echo "twrp_a52sxq-bp2a-eng unavailable; trying twrp_a52sxq-eng"
+            cat /tmp/lunch.log
+            lunch twrp_a52sxq-eng 2>&1 | tee -a /tmp/lunch.log
           fi
           set -u
 
           free -h; swapon --show; df -h
-          mka -j"${{ inputs.build_jobs }}" recoveryimage 2>&1 | tee "${{ env.WORK }}/build.log"
+          m -j"${{ inputs.build_jobs }}" recoveryimage 2>&1 | tee "${{ env.WORK }}/build.log"
 
       - name: Package recovery.img + Odin .tar/.tar.md5
         if: success()
@@ -134,7 +158,7 @@ jobs:
           cp out/target/product/a52sxq/recovery.img "${{ env.WORK }}/artifacts/recovery.img"
           tar -H ustar -C "${{ env.WORK }}/artifacts" -cf "${{ env.WORK }}/artifacts/recovery.tar" recovery.img
           cp "${{ env.WORK }}/artifacts/recovery.tar" "${{ env.WORK }}/artifacts/recovery.tar.md5"
-          (cd "${{ env.WORK }}/artifacts" && md5sum -t recovery.tar.md5 >> recovery.tar.md5 && sha256sum recovery.img recovery.tar recovery.tar.md5 > SHA256SUMS.txt)
+          (cd "${{ env.WORK }}/artifacts" && md5sum -t recovery.tar >> recovery.tar.md5 && sha256sum recovery.img recovery.tar recovery.tar.md5 > SHA256SUMS.txt)
           ls -lh "${{ env.WORK }}/artifacts/"
 
       - name: Upload recovery artifacts
@@ -155,8 +179,9 @@ jobs:
             echo "=== df -h ==="; df -h
             echo "=== OOM check ==="; sudo dmesg | grep -iE "oom|killed process|out of memory" | tail -n 50 || true
           } > /home/runner/diag/runner-stats.txt
-          for f in /home/runner/aosp/build.log /home/runner/aosp/out/error.log /home/runner/aosp/out/soong.log; do
-            [ -f "$f" ] && cp "$f" /home/runner/diag/
+          for f in /tmp/lunch.log /home/runner/aosp/build.log /home/runner/aosp/out/error.log \
+                   /home/runner/aosp/out/soong.log /home/runner/aosp/out/soong/soong.log; do
+            [ -f "$f" ] && cp "$f" /home/runner/diag/"$(echo "$f" | tr '/' '_' | sed 's/^_//')"
           done
           ls -lh /home/runner/diag/
 
