@@ -10,8 +10,8 @@ on:
         description: "Device tree branch"
         default: "twrp-16.0"
       build_jobs:
-        description: "Ninja parallelism (-j)"
-        default: "2"
+        description: "Ninja parallelism (-j; 3 for faster compile, 2 for max RAM headroom)"
+        default: "3"
 
 jobs:
   build:
@@ -113,15 +113,13 @@ jobs:
           find . -xtype l -name .git -delete
           ROOT_FREE_GB=$(df -BG --output=avail / | tail -1 | tr -dc '0-9')
           echo "Free on / after rm -rf .repo: ${ROOT_FREE_GB}G"
-          # Only add extra swap on / if we keep >=20G free for out/
-          if [ "$ROOT_FREE_GB" -ge 32 ]; then
-            sudo fallocate -l 12G /swapfile_root || sudo dd if=/dev/zero of=/swapfile_root bs=1M count=12288 status=none
-            sudo chmod 600 /swapfile_root && sudo mkswap /swapfile_root && sudo swapon -p 10 /swapfile_root
-          elif [ "$ROOT_FREE_GB" -ge 28 ]; then
-            sudo fallocate -l 8G /swapfile_root || sudo dd if=/dev/zero of=/swapfile_root bs=1M count=8192 status=none
+          # Only add 6G extra swap on / if we keep >=20G free for out/
+          # (Azure already provides a built-in 3G /swapfile alongside zram + /mnt swap)
+          if [ "$ROOT_FREE_GB" -ge 26 ]; then
+            sudo fallocate -l 6G /swapfile_root || sudo dd if=/dev/zero of=/swapfile_root bs=1M count=6144 status=none
             sudo chmod 600 /swapfile_root && sudo mkswap /swapfile_root && sudo swapon -p 10 /swapfile_root
           else
-            echo "Skipping / swapfile to preserve out/ disk space"
+            echo "Skipping /swapfile_root to preserve out/ disk space"
           fi
           free -h; swapon --show; df -h
 
