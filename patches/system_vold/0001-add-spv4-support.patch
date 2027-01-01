@@ -1,0 +1,90 @@
+diff --git a/Decrypt.cpp b/Decrypt.cpp
+index 6729838..f8e6728 100755
+--- a/Decrypt.cpp
++++ b/Decrypt.cpp
+@@ -441,6 +441,7 @@ namespace keystore {
+ #define SYNTHETIC_PASSWORD_VERSION_V1 1
+ #define SYNTHETIC_PASSWORD_VERSION_V2 2
+ #define SYNTHETIC_PASSWORD_VERSION_V3 3
++#define SYNTHETIC_PASSWORD_VERSION_V4 4
+ 
+ #define PROTECTOR_TYPE_LSKF_BASED 0
+ 
+@@ -544,7 +545,8 @@ static std::string unwrapSyntheticPasswordBlob(const std::string& spblob_path,
+     }
+     auto* byteptr = reinterpret_cast<unsigned char*>(spblob_data.data());
+     if (*byteptr != SYNTHETIC_PASSWORD_VERSION_V2 && *byteptr != SYNTHETIC_PASSWORD_VERSION_V1 &&
+-        *byteptr != SYNTHETIC_PASSWORD_VERSION_V3) {
++        *byteptr != SYNTHETIC_PASSWORD_VERSION_V3 &&
++        *byteptr != SYNTHETIC_PASSWORD_VERSION_V4) {
+         printf("Unsupported synthetic password version %i\n", *byteptr);
+         return disk_decryption_secret_key;
+     }
+@@ -559,7 +561,7 @@ static std::string unwrapSyntheticPasswordBlob(const std::string& spblob_path,
+         printf("spblob v1 (Android 8.0 era) is not supported\n");
+         return disk_decryption_secret_key;
+     }
+-    printf("spblob v2 / v3\n");
++    printf("spblob v%u\n", *synthetic_password_version);
+ 
+     // Unwrap the outer Keystore/KeyMint layer (SyntheticPasswordCrypto.decryptBlob).
+     // When the protector does not use Weaver, the key is created with
+@@ -689,7 +691,12 @@ static std::string unwrapSyntheticPasswordBlob(const std::string& spblob_path,
+     free(keystore_result);
+     int secret_key_real_size = actual_size + final_size;
+ 
+-    if (*synthetic_password_version == SYNTHETIC_PASSWORD_VERSION_V3) {
++    if (*synthetic_password_version == SYNTHETIC_PASSWORD_VERSION_V4) {
++        // V4 uses SP800-108 HMAC-SHA512 truncated to 32 bytes
++        disk_decryption_secret_key =
++                PersonalizedHashSP800Sha512(PERSONALIZATION_FBE_KEY, PERSONALISATION_CONTEXT,
++                                            (const char*)secret_key, secret_key_real_size);
++    } else if (*synthetic_password_version == SYNTHETIC_PASSWORD_VERSION_V3) {
+         // V3 uses SP800 instead of SHA512
+         disk_decryption_secret_key =
+                 PersonalizedHashSP800(PERSONALIZATION_FBE_KEY, PERSONALISATION_CONTEXT,
+diff --git a/HashPassword.cpp b/HashPassword.cpp
+index b86ee8b..5fca140 100644
+--- a/HashPassword.cpp
++++ b/HashPassword.cpp
+@@ -142,6 +142,28 @@ std::string PersonalizedHashSP800(const char* label, const char* context, const
+ 	return BytesToHexString(hash, sizeof(hash), false);
+ }
+ 
++std::string PersonalizedHashSP800Sha512(const char* label, const char* context, const char* key, const size_t key_size) {
++	std::string input;
++	input.reserve(4 + strlen(label) + 1 + strlen(context) + 8);
++	AppendUint32Be(&input, 1);
++	input.append(label);
++	input.push_back('\0'); // divider between the label and the context
++	input.append(context);
++	AppendUint32Be(&input, strlen(context) * 8);
++	AppendUint32Be(&input, 256);
++
++	uint8_t hash[SHA512_DIGEST_LENGTH];
++	unsigned int hash_size = 0;
++	if (!HMAC(EVP_sha512(), key, key_size,
++			reinterpret_cast<const uint8_t*>(input.data()), input.size(),
++			hash, &hash_size) ||
++			hash_size != SHA512_DIGEST_LENGTH) {
++		return "";
++	}
++	// Matches Android / OrangeFox fox_16.0 SPv4: first 32 bytes, lowercase hex
++	return BytesToHexString(hash, SHA256_DIGEST_LENGTH, false);
++}
++
+ std::string HashPassword(const std::string& Password) {
+ 	const char* prefix = FBE_PERSONALIZATION;
+ 	return PersonalizedHash(prefix, Password);
+diff --git a/HashPassword.h b/HashPassword.h
+index e429ecc..552d389 100644
+--- a/HashPassword.h
++++ b/HashPassword.h
+@@ -33,6 +33,7 @@ void* PersonalizedHashBinary(const char* prefix, const char* key, size_t key_siz
+ std::string PersonalizedHash(const char* prefix, const char* key, size_t key_size);
+ std::string PersonalizedHash(const char* prefix, const std::string& Password);
+ std::string PersonalizedHashSP800(const char* label, const char* context, const char* key, size_t key_size);
++std::string PersonalizedHashSP800Sha512(const char* label, const char* context, const char* key, size_t key_size);
+ std::string HashPassword(const std::string& Password);
+ 
+ #endif
