@@ -205,6 +205,10 @@ jobs:
             du -sh /home/runner/aosp/out/target/product/a52sxq/recovery/root/* 2>/dev/null | sort -hr | head -n 20 || true
             du -sh /home/runner/aosp/out/target/product/a52sxq/recovery/root/system/* 2>/dev/null | sort -hr | head -n 15 || true
             du -sh /home/runner/aosp/out/target/product/a52sxq/recovery/root/vendor/* 2>/dev/null | sort -hr | head -n 15 || true
+            echo "=== Top 25 files in recovery/root/system ==="
+            find /home/runner/aosp/out/target/product/a52sxq/recovery/root/system -type f -exec du -h {} + 2>/dev/null | sort -hr | head -n 25 || true
+            echo "=== Top 15 files in recovery/root/res ==="
+            find /home/runner/aosp/out/target/product/a52sxq/recovery/root/res -type f -exec du -h {} + 2>/dev/null | sort -hr | head -n 15 || true
           } > /home/runner/diag/runner-stats.txt
           for f in /tmp/lunch.log /tmp/uffd-check.log /tmp/uffd-err.log /home/runner/aosp/build.log \
                    /home/runner/aosp/out/error.log /home/runner/aosp/out/soong.log /home/runner/aosp/out/soong/soong.log; do
